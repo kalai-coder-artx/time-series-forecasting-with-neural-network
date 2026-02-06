@@ -1,0 +1,123 @@
+"""
+Advanced Time Series Forecasting with LSTM and
+Monte Carlo Dropout–Based Uncertainty Quantification
+"""
+
+import yfinance as yf
+import numpy as np
+import matplotlib.pyplot as plt
+
+from sklearn.preprocessing import MinMaxScaler
+from sklearn.metrics import mean_squared_error, mean_absolute_error
+
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import LSTM, Dense, Dropout
+
+# -------------------------------------------------
+# 1. DATA LOADING
+# -------------------------------------------------
+def load_data():
+    data = yf.download("AAPL", start="2018-01-01", interval="1h")
+    close_prices = data[['Close']].dropna()
+
+    scaler = MinMaxScaler()
+    scaled_data = scaler.fit_transform(close_prices)
+
+    return scaled_data, scaler
+
+
+# -------------------------------------------------
+# 2. SEQUENCE CREATION
+# -------------------------------------------------
+def create_sequences(data, window_size=50):
+    X, y = [], []
+    for i in range(window_size, len(data)):
+        X.append(data[i-window_size:i])
+        y.append(data[i])
+    return np.array(X), np.array(y)
+
+
+# -------------------------------------------------
+# 3. LSTM MODEL
+# -------------------------------------------------
+def build_lstm(input_shape):
+    model = Sequential([
+        LSTM(64, return_sequences=True, input_shape=input_shape),
+        Dropout(0.3),
+        LSTM(32),
+        Dropout(0.3),
+        Dense(1)
+    ])
+    model.compile(optimizer='adam', loss='mse')
+    return model
+
+
+# -------------------------------------------------
+# 4. MONTE CARLO DROPOUT PREDICTION
+# -------------------------------------------------
+def mc_dropout_predict(model, X, n_samples=100):
+    predictions = [
+        model(X, training=True).numpy()
+        for _ in range(n_samples)
+    ]
+    predictions = np.array(predictions)
+
+    mean_prediction = predictions.mean(axis=0)
+    std_prediction = predictions.std(axis=0)
+
+    lower_bound = mean_prediction - 2 * std_prediction
+    upper_bound = mean_prediction + 2 * std_prediction
+
+    return mean_prediction, lower_bound, upper_bound
+
+
+# -------------------------------------------------
+# 5. MAIN EXECUTION
+# -------------------------------------------------
+if __name__ == "__main__":
+
+    # Load & preprocess data
+    data, scaler = load_data()
+    X, y = create_sequences(data)
+
+    # Train-test split
+    split = int(0.8 * len(X))
+    X_train, X_test = X[:split], X[split:]
+    y_train, y_test = y[:split], y[split:]
+
+    # Build & train model
+    model = build_lstm(X_train.shape[1:])
+    model.fit(X_train, y_train, epochs=10, batch_size=32)
+
+    # Monte Carlo prediction
+    mean_pred, lower, upper = mc_dropout_predict(model, X_test)
+
+    # Inverse scaling
+    y_test_inv = scaler.inverse_transform(y_test)
+    mean_pred_inv = scaler.inverse_transform(mean_pred)
+    lower_inv = scaler.inverse_transform(lower)
+    upper_inv = scaler.inverse_transform(upper)
+
+    # Evaluation metrics
+    rmse = np.sqrt(mean_squared_error(y_test_inv, mean_pred_inv))
+    mae = mean_absolute_error(y_test_inv, mean_pred_inv)
+
+    print(f"RMSE: {rmse:.3f}")
+    print(f"MAE: {mae:.3f}")
+
+    # -------------------------------------------------
+    # 6. VISUALIZATION
+    # -------------------------------------------------
+    plt.figure(figsize=(12, 6))
+    plt.plot(y_test_inv, label="Actual")
+    plt.plot(mean_pred_inv, label="Prediction")
+    plt.fill_between(
+        range(len(mean_pred_inv)),
+        lower_inv.flatten(),
+        upper_inv.flatten(),
+        alpha=0.3,
+        label="95% Confidence Interval"
+    )
+    plt.legend()
+    plt.title("LSTM Forecast with Uncertainty Quantification")
+    plt.show()
